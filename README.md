@@ -94,12 +94,10 @@ nc_ring ring = nc_ring_init(buffer, sizeof(buffer));
 record and returns its size, or copies nothing and returns `0` when there isn't
 room. It never tears a record. Spin or retry on `0`.
 
-An implementation has been provided for `CPUPause` which should cover most common CPU architectures, but if yours is missing,
-it is easily added manually in `nc_ring.h`.
-
 ```c++
 // ring full — consumer hasn't caught up
-while (!nc_ring_write(&ring, &record, sizeof(record)));
+while (!nc_ring_write(&ring, &record, sizeof(record)))
+    CPUPause();
 
 nc_ring_write_struct(&ring, &record);   // sizeof(*ptr) wrapper
 ```
@@ -111,10 +109,15 @@ returns its size, or returns `0` when fewer than `Size` bytes are available.
 
 ```c++ 
 // ring empty — producer hasn't published
-while (!nc_ring_read(&ring, &record, sizeof(record)));
+while (!nc_ring_read(&ring, &record, sizeof(record)))
+    CPUPause();
 
 nc_ring_read_struct(&ring, &record);    // sizeof(*ptr) wrapper
 ```
+
+> [!TIP]
+> An implementation has been provided for `CPUPause` which should cover most common CPU architectures, but if yours is missing,
+> it is easily added manually in `nc_ring.h`.
 
 ### Threading contract
 
