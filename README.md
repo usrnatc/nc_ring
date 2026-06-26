@@ -4,33 +4,12 @@ Single-file lock-free SPSC byte ring for embedded C++.
 
 ## About
 
-nc_ring.h is a C++ library for moving bytes between one producer thread and one
-consumer thread through a fixed buffer, without a lock. It never owns the buffer,
-never allocates, and never grows: the buffer is caller-provided and the cursors
-only advance on success, which makes it suitable for a UART or DMA pipe, an
-inter-core hand-off, or any single-producer/single-consumer queue on a target with
-a few KBs of RAM to spare.
+for moving bytes between one producer thread and one
+consumer thread through a fixed buffer, without a lock. the buffer is caller-provided and the cursors
+only advance on success.
 
 The ring is a single `nc_ring` struct holding a base pointer, a capacity, and two
-free-running cursors. It makes no heap allocations, no system calls, and takes no
-locks. There is no read-modify-write on the hot path — each cursor has exactly one
-writer, so a push or pop is a plain atomic load and store paired with acquire and
-release. That means it is lock-free on cores that have no exclusive instructions at
-all, including the Cortex-M0. Because the cursors run free rather than wrapping in
-place, a full ring (`Write - Read == Capacity`) is distinct from an empty one, so
-the buffer holds its whole capacity with no wasted slot.
-
-The producer and consumer cursors are placed on separate cache lines, sized from
-the detected CPU, so the two threads never share a line and the only cross-core
-traffic is the cursor hand-off itself. The acquire/release pairing makes the ring
-correct on a weakly-ordered multicore part: the producer publishes the payload
-before the cursor, the consumer observes the cursor before the payload, and neither
-can see half-written data. This is validated end-to-end on a dual-core ESP32-WROOM (see
-Performance below).
-
-The library has no platform dependencies. With `NCRING_NO_STDLIB` it drops every
-standard library include and uses internal `MemSet` / `MemCpy`, so it builds in
-freestanding.
+free-running cursors.
 
 > [!WARNING]
 > Defining `NCRING_NO_STDLIB` currently uses the fallback MemCpy implementation
@@ -70,17 +49,15 @@ dependencies:
 | `NCRING_STATIC`          | Undefined | With `NCRING_IMPLEMENTATION`, gives every symbol internal linkage (`NCRING_DEF` becomes `static`)                                                    |
 | `NCRING_MEMCPY(d, s, n)` | `memcpy`  | Payload copy. This sits on the read and write hot path — point it at an optimised word-copy, not a byte loop (see Performance)                       |
 
-`NC_CPU_CACHE_LINE_SIZE` is detected from the target (32 on Xtensa and 32-bit ARM,
-64 on 64-bit ARM/RISC-V/x86) and sets the cursor padding; manually change this yourself to
+`NC_CPU_CACHE_LINE_SIZE` is detected from the target (32 on ARM/RISC-V/x86-32/Xtensa,
+64 on 64-bit ARM/RISC-V/x86-64) and sets the cursor padding; manually change this yourself to
 override.
 
 ## Usage
 
 ### Initialisation
 
-Bind the ring to a buffer whose size is a **power of two** — the wrap is a mask, so
-a non-power-of-two capacity is rejected by an assert. One thread writes, one thread
-reads; the ring carries no protection against a second producer or consumer.
+Bind the ring to a buffer whose size is a **power of two**.
 
 ```c++
 u8 buffer[4096];   // power of two
@@ -90,9 +67,9 @@ nc_ring ring = nc_ring_init(buffer, sizeof(buffer));
 
 ### Writing
 
-`nc_ring_write` is the producer side. It is all-or-nothing: it copies the whole
+`nc_ring_write` copies the whole
 record and returns its size, or copies nothing and returns `0` when there isn't
-room. It never tears a record. Spin or retry on `0`.
+room.
 
 ```c++
 // ring full — consumer hasn't caught up
@@ -104,7 +81,7 @@ nc_ring_write_struct(&ring, &record);   // sizeof(*ptr) wrapper
 
 ### Reading
 
-`nc_ring_read` is the consumer side, symmetric: it delivers the whole record and
+`nc_ring_read` delivers the whole record and
 returns its size, or returns `0` when fewer than `Size` bytes are available.
 
 ```c++ 
@@ -119,19 +96,10 @@ nc_ring_read_struct(&ring, &record);    // sizeof(*ptr) wrapper
 > An implementation has been provided for `CPUPause` which should cover most common CPU architectures, but if yours is missing,
 > it is easily added manually in `nc_ring.h`.
 
-### Threading contract
-
-Exactly one thread may call `nc_ring_write` and exactly one (other) thread may call
-`nc_ring_read`. The two cursors are published with release and observed with
-acquire, so the producer and consumer may run on different cores of a weakly-ordered
-part with no further synchronisation.
-
 ## Performance
 
 Measured on a dual-core ESP32-WROOM (Xtensa LX6, 240 MHz), producer pinned to APP_CPU and consumer to PRO_CPU, one million records per run, `NCRING_MEMCPY` mapped to the
-toolchain `memcpy`. Correctness held across every run (`errors: 0`), which is the
-cross-core acquire/release doing its job — a missing barrier on this part corrupts
-or stalls, it does not pass.
+toolchain `memcpy`.
 
 | Record size | Per record | End-to-end throughput |
 | ----------- | ---------- | --------------------- |
@@ -139,29 +107,11 @@ or stalls, it does not pass.
 | 512 B       | 5.40 µs    | ~92 MB/s              |
 | 2048 B      | 19.8 µs    | ~99 MB/s              |
 
-The cost is linear in record size and fits **t(n) ≈ 0.87 µs + 9 ns·n**, which
-separates into two regimes around a ~100-byte knee:
-
-The **0.87 µs intercept** is the fixed per-operation cost — the cross-core cursor
-hand-off — independent of payload. Below the knee the ring is sync-bound and the
-copy is essentially free; this is the regime small control-plane records live in,
-and it is where the ring is at its best.
-
-The **9 ns/byte slope** is the copy. Above the knee the ring is copy-bound and the
-throughput asymptotes toward internal-RAM bandwidth (~108 MB/s). nc_ring
-copies every payload byte twice — once in, once out — so end-to-end throughput tops
-out near half the raw `memcpy` bandwidth; for bulk movement, pass a pointer through
-the ring instead of the bytes.
-
-The single biggest lever on the slope is `NCRING_MEMCPY`. The `NCRING_NO_STDLIB`
-fallback copies a byte at a time and caps large-record throughput roughly 7× below an optimised word-copy. If you go freestanding, override `NCRING_MEMCPY` with a real `memcpy`.
-
 ## Examples
 
 ### Single-thread round-trip
 
-Push a few records, then drain them. With one writer and one
-reader on the same thread the ordering is trivial.
+Push a few records, then drain them on the same thread.
 
 ```c++
 struct rec { 
@@ -169,7 +119,7 @@ struct rec {
     u32 Val; 
 };
 
-u8 buffer[64];   // power of two; holds 8 records
+u8 buffer[64]; 
 nc_ring ring = nc_ring_init(buffer, sizeof(buffer));
 
 for (u32 i = 0; i < 4; ++i) {
@@ -196,10 +146,8 @@ seq=3 val=30
 
 ### Dual-core ESP32 hand-off
 
-The real workload: a producer task on one core streams self-describing records, a
-consumer task on the other verifies them. Each record carries a scrambled check of
-its sequence number, so a dropped, reordered, duplicated, or torn record fails the
-check — the test that actually exercises the cross-core barriers.
+a producer task on one core streams records, a
+consumer task on the other verifies them.
 
 ```c++
 #define NCRING_IMPLEMENTATION
@@ -287,23 +235,3 @@ PASS
 | Buffer size | 4 GiB                  | `u32` `Capacity`                          |
 | Capacity    | power of two           | mask-based wrap + free-running cursors    |
 | Concurrency | 1 producer, 1 consumer | SPSC; lock-free has one writer per cursor |
-
-Single-producer/single-consumer only. Exactly one thread may write and one other
-thread may read; a second writer or reader races with no protection, because the
-lock-free guarantee relies on each cursor having a single writer. For
-many-to-one or many-to-many, put a lock in front or use a different structure.
-
-Capacity must be a power of two. The wrap is a bitmask and the full-versus-empty
-distinction depends on the capacity dividing 2³², so a non-power-of-two size is
-rejected at init.
-
-Writes and reads are all-or-nothing. A call moves the whole `Size` or none of it;
-there is no partial transfer and no occupancy query. For streaming semantics —
-"give me whatever is there" — build a partial-count variant on top of the cursors.
-
-A byte ring copies each payload byte twice. End-to-end throughput is therefore
-bounded by half the `memcpy` bandwidth (see Performance); move pointers, not bytes,
-when the payload is large.
-
-GCC and Clang only. The atomics are the `__atomic` builtins and the header errors on
-other compilers.
