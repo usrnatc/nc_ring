@@ -5,7 +5,7 @@ Single-file lock-free SPSC byte ring for embedded C++.
 ## About
 
 for moving bytes between one producer thread and one
-consumer thread through a fixed buffer, without a lock. the buffer is caller-provided and the cursors
+consumer thread through a fixed buffer. the buffer is caller-provided and the cursors
 only advance on success.
 
 The ring is a single `nc_ring` struct holding a base pointer, a capacity, and two
